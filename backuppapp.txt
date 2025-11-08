@@ -1,0 +1,655 @@
+import React, { useEffect, useState } from 'react';
+import { View, StyleSheet, PermissionsAndroid, Platform } from 'react-native';
+import { WebView } from 'react-native-webview';
+import Geolocation from '@react-native-community/geolocation';
+import points from './points';
+
+export default function MapScreen({ navigation }) {
+  const [userLocation, setUserLocation] = useState(null);
+
+  useEffect(() => {
+    const requestLocationPermission = async () => {
+      if (Platform.OS === 'android') {
+        const granted = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+        );
+        if (granted === PermissionsAndroid.RESULTS.GRANTED) {
+          getLocation();
+          startUpdatingLocation();
+        }
+      } else {
+        getLocation();
+        startUpdatingLocation();
+      }
+    };
+
+    const getLocation = () => {
+      Geolocation.getCurrentPosition(
+        (position) => {
+          setUserLocation({
+            lat: position.coords.latitude,
+            lng: position.coords.longitude
+          });
+        },
+        (error) => console.log(error),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
+      );
+    };
+
+    const startUpdatingLocation = () => {
+      getLocation(); // primer fetch
+      const intervalId = setInterval(() => {
+        getLocation();
+      }, 5000); // actualizar cada 5 segundos
+
+      return () => clearInterval(intervalId);
+    };
+
+    requestLocationPermission();
+  }, []);
+
+  // Markers turísticos escalables
+  const markersScript = `
+    var points = ${JSON.stringify(points)};
+    var markers = [];
+
+   function getIconSize(zoom) {
+      if (zoom >= 18) return [40, 40];
+      if (zoom >= 16) return [30, 30];
+      if (zoom >= 14) return [20, 20];
+      return [15, 15]; // tamaño mínimo
+    }
+
+
+    points.forEach(function(p) {
+      var iconSize = getIconSize(map.getZoom());
+      if (iconSize[0] === 0) return; 
+      var blueIcon = L.icon({
+        iconUrl: 'https://cdn.jsdelivr.net/gh/pointhi/leaflet-color-markers@master/img/marker-icon-blue.png',
+        iconSize: iconSize,
+        iconAnchor: [iconSize[0]/2, iconSize[1]]
+      });
+      var marker = L.marker([p.coords[0], p.coords[1]], { icon: blueIcon }).addTo(map);
+
+      var tooltip = L.tooltip({
+        permanent: map.getZoom() >= 16,
+        direction: "top",
+        className: "custom-tooltip",
+        offset: [0, -20] // sube 20px el tooltip
+      }).setContent(p.name);
+
+      marker.bindTooltip(tooltip);
+
+      marker.on('click', function() {
+        window.ReactNativeWebView.postMessage(JSON.stringify(p));
+      });
+
+      markers.push({ marker, tooltip });
+    });
+
+    map.on('zoomend', function() {
+      var currentZoom = map.getZoom();
+      markers.forEach(function(m) {
+        m.tooltip.options.permanent = currentZoom >= 16;
+        if (currentZoom >= 16) {
+          m.marker.openTooltip();
+        } else {
+          m.marker.closeTooltip();
+        }
+        var newSize = getIconSize(currentZoom);
+        if (newSize[0] === 0) {
+          map.removeLayer(m.marker);
+        } else {
+          m.marker.setIcon(L.icon({
+            iconUrl: 'https://cdn.jsdelivr.net/gh/pointhi/leaflet-color-markers@master/img/marker-icon-blue.png',
+            iconSize: newSize,
+            iconAnchor: [newSize[0]/2, newSize[1]]
+          }));
+        }
+      });
+    });
+  `;
+
+  // Marker de usuario rojo
+  const userMarkerScript = userLocation
+    ? `
+      var redIcon = L.icon({
+        iconUrl: 'https://cdn.jsdelivr.net/gh/pointhi/leaflet-color-markers@master/img/marker-icon-red.png',
+        iconSize: [40, 40],
+        iconAnchor: [20, 40]
+      });
+      var userMarker = L.marker([${userLocation.lat}, ${userLocation.lng}], { icon: redIcon }).addTo(map)
+        .bindTooltip("Tu ubicación", { permanent: true, direction: "top", className: "no-background" });
+
+      setInterval(() => {
+        if (userMarker) {
+          userMarker.setLatLng([${userLocation.lat}, ${userLocation.lng}]);
+        }
+      }, 5000);
+    `
+    : '';
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+        <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+        <style>
+          html, body { height: 100%; margin: 0; padding: 0; }
+          #map { height: 100%; width: 100%; }
+          .no-background { background: transparent !important; border: none !important; box-shadow: none !important; }
+          .custom-tooltip { background-color: rgba(0, 17, 255, 0.67); color: white; border: none; border-radius: 4px; padding: 2px 4px; }
+          input, button { font-size: 14px; }
+        </style>
+      </head>
+      <body>
+        <div id="map"></div>
+
+        <div style="position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; flex-direction: column; gap: 5px;">
+          <div style="display: flex; gap: 5px;">
+            <input id="cityInput" type="text" placeholder="Buscar ciudad..." autocomplete="off" style="padding: 5px; width: 200px;"/>
+            <button id="searchBtn" style="padding: 5px;">Buscar</button>
+          </div>
+          <button id="myLocationBtn" style="padding: 5px;">Mi ubicación</button>
+        </div>
+
+        <script>
+          var map = L.map('map').setView([37.676, -1.700], 17);
+          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap contributors'
+          }).addTo(map);
+
+          ${markersScript}
+          ${userMarkerScript}
+
+          const userLocation = ${JSON.stringify(userLocation)};
+
+          document.getElementById('searchBtn').addEventListener('click', () => {
+            const city = document.getElementById('cityInput').value;
+            if (!city) return;
+            fetch(\`https://nominatim.openstreetmap.org/search?format=json&q=\${city}\`)
+              .then(res => res.json())
+              .then(data => {
+                if (data && data.length > 0) {
+                  const loc = data[0];
+                  map.setView([loc.lat, loc.lon], 17);
+                }
+              });
+          });
+
+          document.getElementById('myLocationBtn').addEventListener('click', () => {
+            if (userLocation) {
+              map.setView([userLocation.lat, userLocation.lng], 17);
+            }
+          });
+        </script>
+      </body>
+    </html>
+  `;
+
+  return (
+    <View style={styles.container}>
+      <WebView
+        source={{ html }}
+        style={styles.map}
+        javaScriptEnabled={true}
+        onMessage={(event) => {
+          const point = JSON.parse(event.nativeEvent.data);
+          navigation.navigate('Informacion', { point });
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  map: { flex: 1 },
+});
+
+
+/////////////////////////ç
+///////////////////////
+///////////////////////////
+CON LA FLECHA giranmdo
+//////////////////
+/////////////////
+import React, { useEffect, useState } from 'react';
+import { View, StyleSheet, PermissionsAndroid, Platform } from 'react-native';
+import { WebView } from 'react-native-webview';
+import Geolocation from '@react-native-community/geolocation';
+import { magnetometer, setUpdateIntervalForType, SensorTypes } from 'react-native-sensors';
+import points from './points';
+
+export default function MapScreen({ navigation }) {
+  const [userLocation, setUserLocation] = useState(null);
+  const [heading, setHeading] = useState(0);
+
+  // Solicitar permisos y actualizar posición
+  useEffect(() => {
+    const requestLocationPermission = async () => {
+      if (Platform.OS === 'android') {
+        const granted = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+        );
+        if (granted === PermissionsAndroid.RESULTS.GRANTED) {
+          getLocation();
+          startUpdatingLocation();
+        }
+      } else {
+        getLocation();
+        startUpdatingLocation();
+      }
+    };
+
+    const getLocation = () => {
+      Geolocation.getCurrentPosition(
+        (position) => {
+          setUserLocation({
+            lat: position.coords.latitude,
+            lng: position.coords.longitude
+          });
+        },
+        (error) => console.log(error),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
+      );
+    };
+
+    const startUpdatingLocation = () => {
+      getLocation();
+      const intervalId = setInterval(() => getLocation(), 5000);
+      return () => clearInterval(intervalId);
+    };
+
+    requestLocationPermission();
+  }, []);
+
+  // Leer orientación del dispositivo
+  useEffect(() => {
+    setUpdateIntervalForType(SensorTypes.magnetometer, 100); // 100ms
+    const subscription = magnetometer.subscribe(({ x, y }) => {
+      let angle = Math.atan2(y, x) * (180 / Math.PI);
+      angle = angle < 0 ? angle + 360 : angle;
+      setHeading(angle);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  // Script de los markers de puntos de interés
+  const markersScript = `
+    var points = ${JSON.stringify(points)};
+    var markers = [];
+
+    points.forEach(function(p) {
+      var icon = L.divIcon({
+        className: "",
+        html: '<svg width="30" height="30" viewBox="0 0 24 24" fill="blue" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="10"/></svg>',
+        iconSize: [30, 30],
+        iconAnchor: [15, 15]
+      });
+
+      var marker = L.marker([p.coords[0], p.coords[1]], { icon: icon }).addTo(map);
+
+      var tooltip = L.tooltip({
+        permanent: map.getZoom() >= 16,
+        direction: "top",
+        className: "custom-tooltip"
+      }).setContent(p.name);
+
+      marker.bindTooltip(tooltip);
+
+      marker.on('click', function() {
+        window.ReactNativeWebView.postMessage(JSON.stringify(p));
+      });
+
+      markers.push({ marker, tooltip });
+    });
+
+    map.on('zoomend', function() {
+      var currentZoom = map.getZoom();
+      markers.forEach(function(m) {
+        m.tooltip.options.permanent = currentZoom >= 16;
+        if (currentZoom >= 16) {
+          m.marker.openTooltip();
+        } else {
+          m.marker.closeTooltip();
+        }
+      });
+    });
+  `;
+
+  // Marker de usuario rojo con rotación
+  const userMarkerScript = userLocation
+    ? `
+      var userIcon = L.divIcon({
+        className: "user-icon-rotate",
+        html: '<svg width="40" height="40" viewBox="0 0 24 24" fill="red" xmlns="http://www.w3.org/2000/svg"><polygon points="12,0 24,24 12,18 0,24"/></svg>',
+        iconSize: [40, 40],
+        iconAnchor: [20, 20]
+      });
+
+      var userMarker = L.marker([${userLocation.lat}, ${userLocation.lng}], { icon: userIcon }).addTo(map)
+        .bindTooltip("Tu ubicación", { permanent: true, direction: "top", className: "no-background" });
+
+      // Actualizar posición cada 5s
+      setInterval(() => {
+        userMarker.setLatLng([${userLocation.lat}, ${userLocation.lng}]);
+      }, 5000);
+
+      // Rotación según heading
+      setInterval(() => {
+        var elem = document.querySelector('.user-icon-rotate svg');
+        if (elem) elem.style.transform = 'rotate(${heading}deg)';
+      }, 100);
+    `
+    : '';
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+        <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+        <style>
+          html, body { height: 100%; margin: 0; padding: 0; }
+          #map { height: 100%; width: 100%; }
+          .no-background { background: transparent !important; border: none !important; box-shadow: none !important; }
+          .custom-tooltip { background-color: rgba(0, 17, 255, 0.67); color: white; border: none; border-radius: 4px; padding: 2px 4px; }
+          .user-icon-rotate svg { transform-origin: 50% 50%; transition: transform 0.1s linear; }
+        </style>
+      </head>
+      <body>
+        <div id="map"></div>
+        <div style="position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; flex-direction: column; gap: 5px;">
+          <div style="display: flex; gap: 5px;">
+            <input id="cityInput" type="text" placeholder="Buscar ciudad..." autocomplete="off" style="padding: 5px; width: 200px;"/>
+            <button id="searchBtn" style="padding: 5px;">Buscar</button>
+          </div>
+          <button id="myLocationBtn" style="padding: 5px;">Mi ubicación</button>
+        </div>
+        <script>
+          var map = L.map('map').setView([37.676, -1.700], 17);
+          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; OpenStreetMap contributors'
+          }).addTo(map);
+
+          ${markersScript}
+          ${userMarkerScript}
+
+          const userLocation = ${JSON.stringify(userLocation)};
+
+          document.getElementById('searchBtn').addEventListener('click', () => {
+            const city = document.getElementById('cityInput').value;
+            if (!city) return;
+            fetch(\`https://nominatim.openstreetmap.org/search?format=json&q=\${city}\`)
+              .then(res => res.json())
+              .then(data => {
+                if (data && data.length > 0) {
+                  const loc = data[0];
+                  map.setView([loc.lat, loc.lon], 17);
+                }
+              });
+          });
+
+          document.getElementById('myLocationBtn').addEventListener('click', () => {
+            if (userLocation) {
+              map.setView([userLocation.lat, userLocation.lng], 17);
+            }
+          });
+        </script>
+      </body>
+    </html>
+  `;
+
+  return (
+    <View style={styles.container}>
+      <WebView
+        source={{ html }}
+        style={styles.map}
+        javaScriptEnabled={true}
+        onMessage={(event) => {
+          const point = JSON.parse(event.nativeEvent.data);
+          navigation.navigate('Informacion', { point });
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  map: { flex: 1 },
+});
+
+
+
+
+//////////conlaflechagirando bien /////////////////´
+import React, { useEffect, useState, useRef } from "react";
+import {
+  View,
+  StyleSheet,
+  PermissionsAndroid,
+  Platform,
+  TextInput,
+  TouchableOpacity,
+  Text,
+} from "react-native";
+import { WebView } from "react-native-webview";
+import Geolocation from "@react-native-community/geolocation";
+import {
+  magnetometer,
+  setUpdateIntervalForType,
+  SensorTypes,
+} from "react-native-sensors";
+import points from "./points";
+
+export default function App({ navigation }) {
+  const [userLocation, setUserLocation] = useState(null);
+  const [heading, setHeading] = useState(0);
+  const [searchText, setSearchText] = useState("");
+  const [filteredPoints, setFilteredPoints] = useState(points);
+  const webViewRef = useRef(null);
+
+  // permisos de ubicación
+  useEffect(() => {
+    const requestLocationPermission = async () => {
+      if (Platform.OS === "android") {
+        const granted = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+        );
+        if (granted === PermissionsAndroid.RESULTS.GRANTED) startUpdatingLocation();
+      } else {
+        startUpdatingLocation();
+      }
+    };
+
+    const startUpdatingLocation = () => {
+      Geolocation.getCurrentPosition(
+        (position) =>
+          setUserLocation({
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+          }),
+        (error) => console.log(error),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
+      );
+
+      Geolocation.watchPosition(
+        (position) =>
+          setUserLocation({
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+          }),
+        (error) => console.log(error),
+        { enableHighAccuracy: true, distanceFilter: 5 }
+      );
+    };
+
+    requestLocationPermission();
+  }, []);
+
+  // sensores → heading
+  useEffect(() => {
+    setUpdateIntervalForType(SensorTypes.magnetometer, 200);
+    const subscription = magnetometer.subscribe(({ x, y }) => {
+      let angle = Math.atan2(y, x) * (180 / Math.PI);
+      angle = angle < 0 ? angle + 360 : angle;
+      setHeading(angle);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  // actualizar mapa con posición y heading
+  useEffect(() => {
+    if (webViewRef.current && userLocation) {
+      webViewRef.current.postMessage(
+        JSON.stringify({ type: "UPDATE_USER", location: userLocation, heading })
+      );
+    }
+  }, [userLocation, heading]);
+
+  // filtrar puntos según búsqueda
+  useEffect(() => {
+    setFilteredPoints(
+      points.filter((p) =>
+        p.name.toLowerCase().includes(searchText.toLowerCase())
+      )
+    );
+  }, [searchText]);
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+        <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+        <style>
+          html, body { height: 100%; margin: 0; }
+          #map { height: 100%; width: 100%; }
+          .user-icon-rotate svg { transform-origin: 50% 50%; }
+          .point-label { 
+            background: white; 
+            padding: 2px 5px; 
+            border-radius: 3px; 
+            border: 1px solid #333; 
+            font-size: 12px; 
+            white-space: nowrap; 
+          }
+        </style>
+      </head>
+      <body>
+        <div id="map"></div>
+        <script>
+          var map = L.map('map').setView([37.676, -1.7], 17);
+          L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+          var userMarker = null;
+
+          // agregar marcadores de puntos turísticos
+          const points = ${JSON.stringify(filteredPoints)};
+          points.forEach(p => {
+            var marker = L.marker([p.coords[0], p.coords[1]]).addTo(map);
+            var label = L.divIcon({ className: 'point-label', html: p.name, iconSize: [100,20], iconAnchor:[50,0] });
+            L.marker([p.coords[0], p.coords[1]], {icon: label}).addTo(map);
+            marker.on('click', () => { window.ReactNativeWebView.postMessage(JSON.stringify(p)); });
+          });
+
+          // escuchar mensajes desde React Native
+          document.addEventListener("message", function(event) {
+            var data = JSON.parse(event.data);
+            if (data.type === "UPDATE_USER") {
+              var loc = data.location;
+              var heading = data.heading;
+
+              if (!userMarker) {
+                var userIcon = L.divIcon({
+                  className: "user-icon-rotate",
+                  html: '<svg width="40" height="40" viewBox="0 0 24 24" fill="red"><polygon points="12,0 24,24 12,18 0,24"/></svg>',
+                  iconSize: [40, 40],
+                  iconAnchor: [20, 20]
+                });
+                userMarker = L.marker([loc.lat, loc.lng], { icon: userIcon }).addTo(map);
+              } else {
+                userMarker.setLatLng([loc.lat, loc.lng]);
+              }
+
+              var elem = document.querySelector('.user-icon-rotate svg');
+              if (elem) elem.style.transform = 'rotate(' + heading + 'deg)';
+            }
+
+            if(data.type === "CENTER_MAP" && data.location){
+              map.setView([data.location.lat, data.location.lng], 17);
+            }
+          });
+        </script>
+      </body>
+    </html>
+  `;
+
+  const centerMap = () => {
+    if (webViewRef.current && userLocation) {
+      webViewRef.current.postMessage(
+        JSON.stringify({ type: "CENTER_MAP", location: userLocation })
+      );
+    }
+  };
+
+  return (
+    <View style={styles.container}>
+      <TextInput
+        style={styles.search}
+        placeholder="Buscar punto turístico..."
+        value={searchText}
+        onChangeText={setSearchText}
+      />
+      <WebView
+        ref={webViewRef}
+        source={{ html }}
+        style={styles.map}
+        javaScriptEnabled={true}
+        onMessage={(event) => {
+          const point = JSON.parse(event.nativeEvent.data);
+          if(navigation) navigation.navigate("Informacion", { point });
+          else alert(point.name); // fallback si no hay navegación
+        }}
+      />
+      <TouchableOpacity style={styles.centerButton} onPress={centerMap}>
+        <Text style={{ color: "white" }}>Centrar</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  map: { flex: 1 },
+  search: {
+    position: "absolute",
+    top: 40,
+    left: 10,
+    right: 10,
+    zIndex: 10,
+    height: 40,
+    backgroundColor: "white",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    shadowColor: "#000",
+    shadowOpacity: 0.3,
+    shadowRadius: 3,
+    elevation: 5,
+  },
+  centerButton: {
+    position: "absolute",
+    bottom: 40,
+    right: 20,
+    backgroundColor: "#007AFF",
+    padding: 12,
+    borderRadius: 25,
+    zIndex: 10,
+  },
+});
